@@ -177,6 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         )
         .route("/sync", post(api::sync_now))
         .route("/status", get(api::status))
+        .route("/ip-history", get(api::ip_history))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,

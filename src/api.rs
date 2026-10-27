@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::App;
 use crate::auth::Session;
-use crate::storage::{Record, RecordInput, SyncRun};
+use crate::storage::{IpChange, Record, RecordInput, SyncRun};
 use crate::sync::{self, SyncOutcome};
 
 pub async fn me(Extension(session): Extension<Session>) -> Json<Session> {
@@ -227,6 +227,14 @@ pub async fn status(State(app): State<App>) -> Json<Status> {
         last_sync,
         sync_interval_secs: app.sync_interval,
     })
+}
+
+pub async fn ip_history(State(app): State<App>) -> Result<Json<Vec<IpChange>>, Response> {
+    app.storage
+        .ip_history(20)
+        .await
+        .map(Json)
+        .map_err(database_error)
 }
 
 #[cfg(test)]

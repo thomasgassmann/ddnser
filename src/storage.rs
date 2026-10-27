@@ -44,6 +44,12 @@ pub struct SyncRun {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct IpChange {
+    pub ipv4: String,
+    pub since: DateTime<Utc>,
+}
+
 pub struct Storage {
     pool: PgPool,
 }
@@ -155,6 +161,18 @@ impl Storage {
         .bind(&run.ipv4).bind(run.created).bind(run.updated)
         .bind(run.unchanged).bind(run.failed).bind(&run.error)
         .execute(&mut *transaction).await?;
+        if let Some(ipv4) = &run.ipv4 {
+            // Only a change of address is stored; this table is never pruned.
+            sqlx::query(
+                "INSERT INTO ip_changes (ipv4, since)
+                 SELECT $1, $2
+                 WHERE $1 IS DISTINCT FROM (SELECT ipv4 FROM ip_changes ORDER BY id DESC LIMIT 1)",
+            )
+            .bind(ipv4)
+            .bind(run.started_at)
+            .execute(&mut *transaction)
+            .await?;
+        }
         sqlx::query("DELETE FROM sync_runs WHERE finished_at < now() - interval '30 days'")
             .execute(&mut *transaction)
             .await?;
@@ -164,5 +182,13 @@ impl Storage {
     pub async fn latest_sync_run(&self) -> Result<Option<SyncRun>, sqlx::Error> {
         sqlx::query_as("SELECT source, started_at, finished_at, ipv4, created, updated, unchanged, failed, error FROM sync_runs ORDER BY finished_at DESC, id DESC LIMIT 1")
             .fetch_optional(&self.pool).await
+    }
+
+    /// Addresses in order of change, newest first.
+    pub async fn ip_history(&self, limit: i64) -> Result<Vec<IpChange>, sqlx::Error> {
+        sqlx::query_as("SELECT ipv4, since FROM ip_changes ORDER BY id DESC LIMIT $1")
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
     }
 }

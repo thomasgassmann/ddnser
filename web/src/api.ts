@@ -42,6 +42,11 @@ export interface Status {
     sync_interval_secs: number;
 }
 
+export interface IpChange {
+    ipv4: string;
+    since: string;
+}
+
 export interface Session {
     sub: string;
     email: string | null;
@@ -83,6 +88,7 @@ export const api = {
     deleteRecord: (id: number) => request<void>(`/api/records/${id}`, json("DELETE")),
 
     status: () => request<Status>("/api/status"),
+    ipHistory: () => request<IpChange[]>("/api/ip-history"),
     syncNow: () => request<SyncOutcome>("/api/sync", json("POST")),
 };
 
@@ -98,5 +104,11 @@ export const recordsQuery = queryOptions({ queryKey: ["records"], queryFn: api.r
 export const statusQuery = queryOptions({
     queryKey: ["status"],
     queryFn: api.status,
+    refetchInterval: 5000,
+});
+
+export const ipHistoryQuery = queryOptions({
+    queryKey: ["ip-history"],
+    queryFn: api.ipHistory,
     refetchInterval: 5000,
 });

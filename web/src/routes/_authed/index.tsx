@@ -3,6 +3,7 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import EditIcon from "@mui/icons-material/Edit";
 import SyncIcon from "@mui/icons-material/Sync";
 import Alert from "@mui/material/Alert";
+import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Card from "@mui/material/Card";
 import CardContent from "@mui/material/CardContent";
@@ -18,7 +19,14 @@ import Typography from "@mui/material/Typography";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { api, recordsQuery, statusQuery, type DnsRecord, type SyncOutcome } from "../../api";
+import {
+    api,
+    ipHistoryQuery,
+    recordsQuery,
+    statusQuery,
+    type DnsRecord,
+    type SyncOutcome,
+} from "../../api";
 import ConfirmDelete from "../../components/ConfirmDelete";
 import RecordDialog from "../../components/RecordDialog";
 
@@ -26,6 +34,7 @@ export const Route = createFileRoute("/_authed/")({
     loader: ({ context }) => {
         void context.queryClient.prefetchQuery(recordsQuery);
         void context.queryClient.prefetchQuery(statusQuery);
+        void context.queryClient.prefetchQuery(ipHistoryQuery);
     },
     component: Home,
 });
@@ -44,6 +53,7 @@ function StatusCard() {
         onSettled: async () => {
             await queryClient.invalidateQueries({ queryKey: ["status"] });
             await queryClient.invalidateQueries({ queryKey: ["records"] });
+            await queryClient.invalidateQueries({ queryKey: ["ip-history"] });
         },
     });
 
@@ -95,6 +105,47 @@ function StatusCard() {
     );
 }
 
+function IpHistoryCard() {
+    const { data: history } = useSuspenseQuery(ipHistoryQuery);
+    return (
+        <Card sx={{ minWidth: 280 }}>
+            <CardContent>
+                <Typography variant="h6">Previous IPv4 addresses</Typography>
+                {history.length === 0 ? (
+                    <Typography variant="body2" sx={{ mt: 1 }}>
+                        No address seen yet.
+                    </Typography>
+                ) : (
+                    <Table size="small" sx={{ mt: 1 }}>
+                        <TableBody>
+                            {history.map((change, index) => (
+                                <TableRow key={`${change.since}-${change.ipv4}`}>
+                                    <TableCell>
+                                        {change.ipv4}
+                                        {index === 0 && (
+                                            <Chip size="small" label="current" sx={{ ml: 1 }} />
+                                        )}
+                                    </TableCell>
+                                    <TableCell align="right">
+                                        {new Date(change.since).toLocaleString()}
+                                    </TableCell>
+                                </TableRow>
+                            ))}
+                        </TableBody>
+                    </Table>
+                )}
+                <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: "block", mt: 1 }}
+                >
+                    Showing the last 20 changes.
+                </Typography>
+            </CardContent>
+        </Card>
+    );
+}
+
 function Home() {
     const { data: records } = useSuspenseQuery(recordsQuery);
     const queryClient = useQueryClient();
@@ -114,7 +165,16 @@ function Home() {
 
     return (
         <Stack spacing={3}>
-            <StatusCard />
+            <Stack
+                direction={{ xs: "column", md: "row" }}
+                spacing={3}
+                sx={{ alignItems: "stretch" }}
+            >
+                <Box sx={{ flex: 1 }}>
+                    <StatusCard />
+                </Box>
+                <IpHistoryCard />
+            </Stack>
             <Card>
                 <CardContent>
                     <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
