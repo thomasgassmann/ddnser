@@ -1,0 +1,4 @@
+# Install as /etc/ddnser-device.curl, mode 0600, owned by root.
+# Name and token come from the Devices card in the ddnser UI.
+url = "https://ddns-device.example.com/nic/update"
+user = "my-device:paste-token-here"

@@ -1,0 +1,23 @@
+# Reports this machine's public IPv4 and IPv6 address to ddnser.
+#
+#   install -m 0600 ddnser-device.curl /etc/ddnser-device.curl   # then edit it
+#   cp ddnser-device.service ddnser-device.timer /etc/systemd/system/
+#   systemctl enable --now ddnser-device.timer
+#   systemctl start ddnser-device.service && journalctl -u ddnser-device
+[Unit]
+Description=Report public IP to ddnser
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+# The token stays out of the process list and out of the unit file.
+LoadCredential=curl.conf:/etc/ddnser-device.curl
+ExecStart=/usr/bin/curl -4 -fsS --max-time 30 -K %d/curl.conf
+# The leading "-" lets a device without IPv6 keep a succeeding unit.
+ExecStart=-/usr/bin/curl -6 -fsS --max-time 30 -K %d/curl.conf
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

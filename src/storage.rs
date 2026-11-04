@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -15,6 +17,7 @@ pub struct Record {
     pub port: Option<i32>,
     pub zone_id: Option<String>,
     pub provider_record_id: Option<String>,
+    pub device_id: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -29,6 +32,30 @@ pub struct RecordInput {
     pub priority: Option<i32>,
     pub weight: Option<i32>,
     pub port: Option<i32>,
+    pub device_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    #[serde(skip)]
+    pub token_hash: String,
+    pub ipv4: Option<String>,
+    pub ipv6: Option<String>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Device {
+    /// The address a record of this type should point at.
+    pub fn address(&self, record_type: &str) -> Option<&str> {
+        match record_type {
+            "A" => self.ipv4.as_deref(),
+            "AAAA" => self.ipv6.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -76,8 +103,8 @@ impl Storage {
 
     pub async fn create(&self, v: &RecordInput) -> Result<Record, sqlx::Error> {
         sqlx::query_as(
-            "INSERT INTO records (fqdn, record_type, value, ttl, priority, weight, port)
-             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *",
+            "INSERT INTO records (fqdn, record_type, value, ttl, priority, weight, port, device_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
         )
         .bind(&v.fqdn)
         .bind(&v.record_type)
@@ -86,6 +113,7 @@ impl Storage {
         .bind(v.priority)
         .bind(v.weight)
         .bind(v.port)
+        .bind(v.device_id)
         .fetch_one(&self.pool)
         .await
     }
@@ -93,7 +121,7 @@ impl Storage {
     pub async fn update(&self, id: i64, v: &RecordInput) -> Result<Option<Record>, sqlx::Error> {
         // Name and type are immutable: changing either requires a new record.
         sqlx::query_as(
-            "UPDATE records SET value=$2, ttl=$3, priority=$4, weight=$5, port=$6, updated_at=now()
+            "UPDATE records SET value=$2, ttl=$3, priority=$4, weight=$5, port=$6, device_id=$9, updated_at=now()
              WHERE id=$1 AND fqdn=$7 AND record_type=$8 RETURNING *",
         )
         .bind(id)
@@ -104,6 +132,7 @@ impl Storage {
         .bind(v.port)
         .bind(&v.fqdn)
         .bind(&v.record_type)
+        .bind(v.device_id)
         .fetch_optional(&self.pool)
         .await
     }
@@ -149,6 +178,62 @@ impl Storage {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<Device>, sqlx::Error> {
+        sqlx::query_as("SELECT * FROM devices ORDER BY name")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    pub async fn device_by_name(&self, name: &str) -> Result<Option<Device>, sqlx::Error> {
+        sqlx::query_as("SELECT * FROM devices WHERE name = $1")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    pub async fn create_device(&self, name: &str, token_hash: &str) -> Result<Device, sqlx::Error> {
+        sqlx::query_as("INSERT INTO devices (name, token_hash) VALUES ($1, $2) RETURNING *")
+            .bind(name)
+            .bind(token_hash)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    pub async fn set_device_token(
+        &self,
+        id: i64,
+        token_hash: &str,
+    ) -> Result<Option<Device>, sqlx::Error> {
+        sqlx::query_as("UPDATE devices SET token_hash = $2 WHERE id = $1 RETURNING *")
+            .bind(id)
+            .bind(token_hash)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Fails with a foreign-key violation while records still use the device.
+    pub async fn delete_device(&self, id: i64) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("DELETE FROM devices WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Stores the address a device reported, in the column for its family.
+    pub async fn set_device_address(&self, id: i64, ip: IpAddr) -> Result<(), sqlx::Error> {
+        let query = match ip {
+            IpAddr::V4(_) => "UPDATE devices SET ipv4 = $2, last_seen_at = now() WHERE id = $1",
+            IpAddr::V6(_) => "UPDATE devices SET ipv6 = $2, last_seen_at = now() WHERE id = $1",
+        };
+        sqlx::query(query)
+            .bind(id)
+            .bind(ip.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn save_sync_run(&self, run: &SyncRun) -> Result<(), sqlx::Error> {

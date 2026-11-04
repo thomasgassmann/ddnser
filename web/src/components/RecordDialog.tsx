@@ -10,9 +10,9 @@ import MenuItem from "@mui/material/MenuItem";
 import Select from "@mui/material/Select";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, type DnsRecord, type RecordInput, type RecordType } from "../api";
+import { api, devicesQuery, type DnsRecord, type RecordInput, type RecordType } from "../api";
 
 interface Props {
     open: boolean;
@@ -23,7 +23,7 @@ interface Props {
 const TYPES: RecordType[] = ["A", "AAAA", "CAA", "CNAME", "MX", "TXT", "SRV"];
 
 const PLACEHOLDERS: Partial<Record<RecordType, string>> = {
-    A: "Leave empty to use the router's public IPv4",
+    A: "Leave empty to use the router's public IPv4, or pick a device",
     AAAA: "2001:db8::1",
     CAA: "0 issue letsencrypt.org",
     CNAME: "target.example.com",
@@ -41,7 +41,11 @@ export default function RecordDialog({ open, record, onClose }: Props) {
     const [priority, setPriority] = useState(record?.priority?.toString() ?? "");
     const [weight, setWeight] = useState(record?.weight?.toString() ?? "");
     const [port, setPort] = useState(record?.port?.toString() ?? "");
+    const [deviceId, setDeviceId] = useState<number | null>(record?.device_id ?? null);
+    const { data: devices = [] } = useQuery(devicesQuery);
 
+    const canFollowDevice = recordType === "A" || recordType === "AAAA";
+    const followsDevice = canFollowDevice && deviceId !== null;
     const isDynamicA = recordType === "A";
     const needsPriority = recordType === "MX" || recordType === "SRV";
     const needsSrvData = recordType === "SRV";
@@ -60,11 +64,17 @@ export default function RecordDialog({ open, record, onClose }: Props) {
         save.mutate({
             fqdn: fqdn.trim(),
             record_type: recordType,
-            value: isDynamicA && !value.trim() ? null : recordType === "TXT" ? value : value.trim(),
+            value:
+                followsDevice || (isDynamicA && !value.trim())
+                    ? null
+                    : recordType === "TXT"
+                      ? value
+                      : value.trim(),
             ttl: Number(ttl),
             priority: needsPriority ? Number(priority) : null,
             weight: recordType === "SRV" ? Number(weight) : null,
             port: recordType === "SRV" ? Number(port) : null,
+            device_id: followsDevice ? deviceId : null,
         });
     };
 
@@ -98,14 +108,36 @@ export default function RecordDialog({ open, record, onClose }: Props) {
                             ))}
                         </Select>
                     </FormControl>
-                    <TextField
-                        label={valueLabel(recordType)}
-                        placeholder={PLACEHOLDERS[recordType]}
-                        value={value}
-                        onChange={(e) => setValue(e.target.value)}
-                        required={!isDynamicA}
-                        fullWidth
-                    />
+                    {canFollowDevice && (
+                        <FormControl fullWidth>
+                            <InputLabel id="record-device-label">Follow device</InputLabel>
+                            <Select<number | "">
+                                labelId="record-device-label"
+                                label="Follow device"
+                                value={deviceId ?? ""}
+                                onChange={(e) =>
+                                    setDeviceId(e.target.value === "" ? null : e.target.value)
+                                }
+                            >
+                                <MenuItem value="">None (fixed value or router)</MenuItem>
+                                {devices.map((device) => (
+                                    <MenuItem key={device.id} value={device.id}>
+                                        {device.name}
+                                    </MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
+                    )}
+                    {!followsDevice && (
+                        <TextField
+                            label={valueLabel(recordType)}
+                            placeholder={PLACEHOLDERS[recordType]}
+                            value={value}
+                            onChange={(e) => setValue(e.target.value)}
+                            required={!isDynamicA}
+                            fullWidth
+                        />
+                    )}
                     {needsPriority && (
                         <TextField
                             label="Priority"

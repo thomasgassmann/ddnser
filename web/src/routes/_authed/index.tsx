@@ -21,6 +21,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import {
     api,
+    devicesQuery,
     ipHistoryQuery,
     recordsQuery,
     statusQuery,
@@ -28,11 +29,13 @@ import {
     type SyncOutcome,
 } from "../../api";
 import ConfirmDelete from "../../components/ConfirmDelete";
+import DevicesCard from "../../components/DevicesCard";
 import RecordDialog from "../../components/RecordDialog";
 
 export const Route = createFileRoute("/_authed/")({
     loader: ({ context }) => {
         void context.queryClient.prefetchQuery(recordsQuery);
+        void context.queryClient.prefetchQuery(devicesQuery);
         void context.queryClient.prefetchQuery(statusQuery);
         void context.queryClient.prefetchQuery(ipHistoryQuery);
     },
@@ -148,6 +151,7 @@ function IpHistoryCard() {
 
 function Home() {
     const { data: records } = useSuspenseQuery(recordsQuery);
+    const { data: devices } = useSuspenseQuery(devicesQuery);
     const queryClient = useQueryClient();
     const [dialog, setDialog] = useState<{ open: boolean; record: DnsRecord | null }>({
         open: false,
@@ -209,7 +213,13 @@ function Home() {
                                         </Stack>
                                     </TableCell>
                                     <TableCell>
-                                        {record.value ?? <em>dynamic</em>}
+                                        {record.value ?? (
+                                            <em>
+                                                {record.device_id === null
+                                                    ? "dynamic"
+                                                    : `device ${devices.find((d) => d.id === record.device_id)?.name ?? record.device_id}`}
+                                            </em>
+                                        )}
                                         {record.record_type === "SRV" &&
                                             record.priority !== null && (
                                                 <Typography
@@ -264,6 +274,7 @@ function Home() {
                     </Table>
                 </CardContent>
             </Card>
+            <DevicesCard />
             {dialog.open && (
                 <RecordDialog
                     open={dialog.open}

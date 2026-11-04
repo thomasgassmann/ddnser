@@ -6,6 +6,8 @@ managed by [Cloudflare](https://developers.cloudflare.com/api/resources/dns/):
 - **Router webhook** - a dyndns2-compatible `GET /nic/update` endpoint your router
   calls whenever its public IP changes (tested against the Zyxel EX5301 "DNS user
   defined" mode).
+- **Device updates** - machines on other networks report their own public IPv4
+  and IPv6 to a separate, public-safe listener; records can follow a device.
 - **Periodic sync** - a full reconciliation every `DDNSER_SYNC_INTERVAL` seconds
   (default hourly), so records heal even if the webhook never fires.
 - **Web UI** - an OIDC-protected admin interface (React + MUI) to manage the DNS
@@ -35,8 +37,9 @@ reconcile only dynamic A and AAAA records.
   ipify, whatismyipaddress, icanhazip, ident.me, AWS) and the answer with the
   most votes wins, requiring at least two agreeing resolvers. These lookups
   currently include plaintext protocols and are not safe against an on-path attacker.
-- **AAAA records** resolve to the global IPv6 of the host running ddnser (derived
-  from the kernel's source-address selection, falling back to public-ip).
+- **AAAA records** have a fixed value, or follow a device (see below).
+- **Records that follow a device** (A or AAAA) use the address that device last
+  reported for that family.
 
 The zone for each FQDN is resolved automatically against the zones on the
 Cloudflare account. Sync only upserts owned records.
@@ -69,27 +72,61 @@ Observed EX5301 behavior (firmware tested 2026-07):
 - "Current Dynamic IP" in the router UI is just a DNS resolution of the Host
   Name field.
 
+## Devices on other networks
+
+A device registers its own public address by calling ddnser; ddnser never
+connects to the device. Add the device in the UI (it shows a token once), then
+create A and/or AAAA records and set **Follow device**. On the device:
+
+```sh
+curl -4 -fsS -u <name>:<token> https://<device-endpoint>/nic/update   # IPv4
+curl -6 -fsS -u <name>:<token> https://<device-endpoint>/nic/update   # IPv6
+```
+
+Run these from cron or a systemd timer (see [`example/`](example/)). dyndns2 clients (ddclient, inadyn) work
+too. The registered address is always the one the request came from, never a
+client-supplied `myip`.
+
+- **Separate listener.** `/nic/update` on `DDNSER_DEVICE_PORT` (default 8081)
+  serves only devices. Expose this port publicly. Keep the main port (UI, API,
+  router webhook) private.
+- **Tokens** are 256-bit random values. Only a SHA-256 hash is stored. Rotating
+  or deleting a device in the UI invalidates its token at once. A token can only
+  update its own device, never other records.
+- **Behind a reverse proxy**, set `DDNSER_DEVICE_IP_HEADER` (for example
+  `X-Forwarded-For`). The last entry of that header is used. Only do this when
+  the listener is reachable through the proxy alone, otherwise clients can spoof
+  their address. The proxy must reach clients over both IPv4 and IPv6 for both
+  commands to work. Without a proxy, bind `DDNSER_DEVICE_BIND=::` for dual stack.
+- **Only public addresses** are accepted (global unicast IPv6, non-private IPv4),
+  so a device behind CGNAT cannot register a useless address.
+- Add rate limiting at the proxy; ddnser does not limit failed attempts.
+
 ## Configuration
 
-| Environment variable        | Default                 | Purpose                                            |
-| --------------------------- | ----------------------- | -------------------------------------------------- |
-| `DDNSER_PORT`               | `8080`                  | HTTP listen port                                   |
-| `DDNSER_METRICS_BIND`       | `0.0.0.0`               | Prometheus listener bind address                   |
-| `DDNSER_METRICS_PORT`       | `9091`                  | Prometheus listener port                           |
-| `DDNSER_LOG_LEVEL`          | `info`                  | Log filter, e.g. `ddnser=debug`                    |
-| `DDNSER_DATABASE_URL`       | -                       | Postgres connection string                         |
-| `DDNSER_CLOUDFLARE_TOKEN`   | -                       | Cloudflare API token with DNS edit permission      |
-| `DDNSER_WEBHOOK_USERNAME`   | -                       | Basic auth user for `/nic/update`                  |
-| `DDNSER_WEBHOOK_PASSWORD`   | -                       | Basic auth password for `/nic/update`              |
-| `DDNSER_SYNC_INTERVAL`      | `3600`                  | Full-sync interval in seconds                      |
-| `DDNSER_OIDC_ISSUER`        | -                       | OIDC issuer URL                                    |
-| `DDNSER_OIDC_CLIENT_ID`     | -                       | OIDC client ID                                     |
-| `DDNSER_OIDC_CLIENT_SECRET` | -                       | OIDC client secret                                 |
-| `DDNSER_PUBLIC_URL`         | `http://localhost:8080` | Externally reachable base URL (OIDC redirect)      |
-| `DDNSER_ADMIN_CLAIM`        | `groups`                | ID-token claim checked for admin authorization     |
-| `DDNSER_ADMIN_GROUP`        | unset                   | Required group; unset = any authenticated identity |
-| `DDNSER_SESSION_SECRET`     | -                       | Session cookie encryption key (32+ chars)          |
-| `DDNSER_DEV_FORWARD`        | -                       | Vite dev server URL for local frontend development |
+| Environment variable        | Default                 | Purpose                                                               |
+| --------------------------- | ----------------------- | --------------------------------------------------------------------- |
+| `DDNSER_PORT`               | `8080`                  | HTTP listen port                                                      |
+| `DDNSER_DEVICE_PORT`        | `8081`                  | Public device listener port (`/nic/update` only)                      |
+| `DDNSER_DEVICE_BIND`        | `0.0.0.0`               | Device listener bind address (`::` for dual stack)                    |
+| `DDNSER_DEVICE_IP_HEADER`   | unset                   | Proxy header holding the client address                               |
+| `DDNSER_DEVICE_PUBLIC_URL`  | unset                   | Public base URL of the device listener, shown in the UI setup command |
+| `DDNSER_METRICS_BIND`       | `0.0.0.0`               | Prometheus listener bind address                                      |
+| `DDNSER_METRICS_PORT`       | `9091`                  | Prometheus listener port                                              |
+| `DDNSER_LOG_LEVEL`          | `info`                  | Log filter, e.g. `ddnser=debug`                                       |
+| `DDNSER_DATABASE_URL`       | -                       | Postgres connection string                                            |
+| `DDNSER_CLOUDFLARE_TOKEN`   | -                       | Cloudflare API token with DNS edit permission                         |
+| `DDNSER_WEBHOOK_USERNAME`   | -                       | Basic auth user for `/nic/update`                                     |
+| `DDNSER_WEBHOOK_PASSWORD`   | -                       | Basic auth password for `/nic/update`                                 |
+| `DDNSER_SYNC_INTERVAL`      | `3600`                  | Full-sync interval in seconds                                         |
+| `DDNSER_OIDC_ISSUER`        | -                       | OIDC issuer URL                                                       |
+| `DDNSER_OIDC_CLIENT_ID`     | -                       | OIDC client ID                                                        |
+| `DDNSER_OIDC_CLIENT_SECRET` | -                       | OIDC client secret                                                    |
+| `DDNSER_PUBLIC_URL`         | `http://localhost:8080` | Externally reachable base URL (OIDC redirect)                         |
+| `DDNSER_ADMIN_CLAIM`        | `groups`                | ID-token claim checked for admin authorization                        |
+| `DDNSER_ADMIN_GROUP`        | unset                   | Required group; unset = any authenticated identity                    |
+| `DDNSER_SESSION_SECRET`     | -                       | Session cookie encryption key (32+ chars)                             |
+| `DDNSER_DEV_FORWARD`        | -                       | Vite dev server URL for local frontend development                    |
 
 ## Development
 

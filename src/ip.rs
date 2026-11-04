@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures::StreamExt;
 use public_ip::{Version, dns, http};
@@ -15,6 +15,19 @@ pub fn is_public_ipv4(ip: &Ipv4Addr) -> bool {
         || ip.is_documentation()
         || ip.is_unspecified()
         || cgnat)
+}
+
+/// Global unicast (2000::/3) outside the documentation prefix 2001:db8::/32.
+pub fn is_public_ipv6(ip: &Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    segments[0] & 0xe000 == 0x2000 && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+}
+
+pub fn is_public_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => is_public_ipv4(ip),
+        IpAddr::V6(ip) => is_public_ipv6(ip),
+    }
 }
 
 /// First public IPv4 in a dyndns2 `myip` parameter (routers may send a
@@ -92,5 +105,23 @@ pub async fn resolve_ipv4(hint: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     match consensus_addr(Version::V4).await? {
         IpAddr::V4(addr) => Some(addr),
         IpAddr::V6(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_public_addresses() {
+        let public = |s: &str| is_public_ip(&s.parse().unwrap());
+        assert!(public("93.184.216.34"));
+        assert!(public("2606:2800:220:1:248:1893:25c8:1946"));
+        assert!(!public("192.168.1.1"));
+        assert!(!public("100.64.0.1"));
+        assert!(!public("::1"));
+        assert!(!public("fe80::1"));
+        assert!(!public("fd00::1"));
+        assert!(!public("2001:db8::1"));
     }
 }

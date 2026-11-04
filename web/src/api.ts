@@ -11,6 +11,7 @@ export interface DnsRecord {
     priority: number | null;
     weight: number | null;
     port: number | null;
+    device_id: number | null;
     created_at: string;
     updated_at: string;
 }
@@ -23,6 +24,20 @@ export interface RecordInput {
     priority: number | null;
     weight: number | null;
     port: number | null;
+    device_id: number | null;
+}
+
+export interface Device {
+    id: number;
+    name: string;
+    ipv4: string | null;
+    ipv6: string | null;
+    last_seen_at: string | null;
+    created_at: string;
+}
+
+export interface DeviceWithToken extends Device {
+    token: string;
 }
 
 export interface SyncOutcome {
@@ -45,6 +60,10 @@ export interface Status {
 export interface IpChange {
     ipv4: string;
     since: string;
+}
+
+export interface Config {
+    device_url: string | null;
 }
 
 export interface Session {
@@ -79,6 +98,7 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 export const api = {
     me: () => request<Session>("/api/me"),
+    config: () => request<Config>("/api/config"),
     logout: () => request<void>("/auth/logout", { method: "POST" }),
 
     records: () => request<DnsRecord[]>("/api/records"),
@@ -86,6 +106,13 @@ export const api = {
     updateRecord: (id: number, input: RecordInput) =>
         request<DnsRecord>(`/api/records/${id}`, json("PUT", input)),
     deleteRecord: (id: number) => request<void>(`/api/records/${id}`, json("DELETE")),
+
+    devices: () => request<Device[]>("/api/devices"),
+    createDevice: (name: string) =>
+        request<DeviceWithToken>("/api/devices", json("POST", { name })),
+    rotateDeviceToken: (id: number) =>
+        request<DeviceWithToken>(`/api/devices/${id}/token`, json("POST")),
+    deleteDevice: (id: number) => request<void>(`/api/devices/${id}`, json("DELETE")),
 
     status: () => request<Status>("/api/status"),
     ipHistory: () => request<IpChange[]>("/api/ip-history"),
@@ -99,7 +126,15 @@ export const meQuery = queryOptions({
     retry: false,
 });
 
+export const configQuery = queryOptions({
+    queryKey: ["config"],
+    queryFn: api.config,
+    staleTime: Infinity,
+});
+
 export const recordsQuery = queryOptions({ queryKey: ["records"], queryFn: api.records });
+
+export const devicesQuery = queryOptions({ queryKey: ["devices"], queryFn: api.devices });
 
 export const statusQuery = queryOptions({
     queryKey: ["status"],

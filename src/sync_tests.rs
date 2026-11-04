@@ -91,9 +91,9 @@ async fn reconciliation_integration() {
         let storage = Arc::new(Storage::connect(&url).await.unwrap());
         let input = crate::storage::RecordInput {
             fqdn: "host.example.com".into(), record_type: "A".into(), value: Some("192.0.2.2".into()),
-            ttl: 3600, priority: None, weight: None, port: None,
+            ttl: 3600, priority: None, weight: None, port: None, device_id: None,
         };
-        let request = SyncRequest { source: "record-created", myip: None, respond: None };
+        let request = SyncRequest { source: "record-created", myip: None, device: None, respond: None };
 
         // An identical existing record is automatically reused, with no write.
         let record = storage.create(&input).await.unwrap();
@@ -109,28 +109,66 @@ async fn reconciliation_integration() {
         storage.update(record.id, &changed).await.unwrap();
         let (cloudflare, server) = mock(vec![zones(), listing(json!([remote("existing-id", "192.0.2.2")])),
             Exchange { method: "PUT", path: "/client/v4/zones/zone-id/dns_records/existing-id",
-                body: Some(json!({"name":"host.example.com","type":"A","content":"192.0.2.3","ttl":3600,"proxied":false})),
+                body: Some(json!({"name":"host.example.com","type":"A","content":"192.0.2.3","ttl":3600,"proxied":false,"comment":"managed by ddnser"})),
                 result: remote("existing-id", "192.0.2.3") },
         ]).await;
-        assert_eq!(run_sync(&storage, &cloudflare, &SyncRequest { source: "record-updated", myip: None, respond: None }).await.updated, 1);
+        assert_eq!(run_sync(&storage, &cloudflare, &SyncRequest { source: "record-updated", myip: None, device: None, respond: None }).await.updated, 1);
         server.await.unwrap();
         storage.delete(record.id).await.unwrap();
 
-        // A different remote record remains untouched; ddnser creates its local desired record.
+        // A same-name remote record that differs in content is adopted and updated, not duplicated.
         let record = storage.create(&input).await.unwrap();
         let (cloudflare, server) = mock(vec![zones(), listing(json!([remote("other-id", "192.0.2.1")])),
-            Exchange { method: "POST", path: "/client/v4/zones/zone-id/dns_records",
-                body: Some(json!({"name":"host.example.com","type":"A","content":"192.0.2.2","ttl":3600,"proxied":false})),
-                result: remote("created-id", "192.0.2.2") },
+            Exchange { method: "PUT", path: "/client/v4/zones/zone-id/dns_records/other-id",
+                body: Some(json!({"name":"host.example.com","type":"A","content":"192.0.2.2","ttl":3600,"proxied":false,"comment":"managed by ddnser"})),
+                result: remote("other-id", "192.0.2.2") },
         ]).await;
-        assert_eq!(run_sync(&storage, &cloudflare, &request).await.created, 1);
-        assert_eq!(storage.get(record.id).await.unwrap().unwrap().provider_record_id.as_deref(), Some("created-id"));
+        assert_eq!(run_sync(&storage, &cloudflare, &request).await.updated, 1);
+        assert_eq!(storage.get(record.id).await.unwrap().unwrap().provider_record_id.as_deref(), Some("other-id"));
         server.await.unwrap();
+        storage.delete(record.id).await.unwrap();
 
         let dynamic = crate::storage::RecordInput { value: None, ..input.clone() };
         let row = storage.create(&dynamic).await.unwrap();
         assert!(storage.create(&dynamic).await.is_err());
         storage.delete(row.id).await.unwrap();
+
+        // A record bound to a device follows the address the device reported.
+        let device = storage.create_device("box", "hash").await.unwrap();
+        let bound = crate::storage::RecordInput {
+            fqdn: "box.example.com".into(), record_type: "AAAA".into(), value: None,
+            device_id: Some(device.id), ..input.clone()
+        };
+        let row = storage.create(&bound).await.unwrap();
+        let device_request = SyncRequest { source: "device", myip: None, device: Some(device.id), respond: None };
+
+        // Nothing is written, and nothing fails, before the device reports.
+        let (cloudflare, server) = mock(vec![zones()]).await;
+        let outcome = run_sync(&storage, &cloudflare, &device_request).await;
+        assert!(outcome.ok());
+        assert_eq!(outcome.unchanged, 1);
+        server.await.unwrap();
+
+        // The router webhook leaves device records alone.
+        let (cloudflare, server) = mock(vec![zones()]).await;
+        let webhook = SyncRequest { source: "webhook", myip: None, device: None, respond: None };
+        assert_eq!(run_sync(&storage, &cloudflare, &webhook).await.unchanged, 1);
+        server.await.unwrap();
+
+        storage.set_device_address(device.id, "2606:4700::1".parse().unwrap()).await.unwrap();
+        let remote_aaaa = json!({"id":"aaaa-id","name":"box.example.com","type":"AAAA","content":"2606:4700::1","ttl":3600,"proxied":false});
+        let (cloudflare, server) = mock(vec![zones(), listing(json!([])),
+            Exchange { method: "POST", path: "/client/v4/zones/zone-id/dns_records",
+                body: Some(json!({"name":"box.example.com","type":"AAAA","content":"2606:4700::1","ttl":3600,"proxied":false,"comment":"managed by ddnser"})),
+                result: remote_aaaa },
+        ]).await;
+        assert_eq!(run_sync(&storage, &cloudflare, &device_request).await.created, 1);
+        server.await.unwrap();
+
+        // A device that records still use cannot be deleted.
+        assert!(storage.delete_device(device.id).await.is_err());
+        storage.delete(row.id).await.unwrap();
+        assert!(storage.delete_device(device.id).await.unwrap());
     }).await.unwrap();
 }
 

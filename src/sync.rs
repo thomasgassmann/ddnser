@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use crate::cloudflare::{CaaData, Cloudflare, DnsRecord, RecordData, SrvData};
 use crate::ip;
 use crate::metrics::Metrics;
-use crate::storage::{Record, Storage, SyncRun};
+use crate::storage::{Device, Record, Storage, SyncRun};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncOutcome {
@@ -50,6 +51,8 @@ impl SyncOutcome {
 pub struct SyncRequest {
     pub source: &'static str,
     pub myip: Option<Ipv4Addr>,
+    /// Only reconcile the records bound to this device.
+    pub device: Option<i64>,
     pub respond: Option<oneshot::Sender<SyncOutcome>>,
 }
 
@@ -108,6 +111,7 @@ impl Syncer {
                     .send(SyncRequest {
                         source: "timer",
                         myip: None,
+                        device: None,
                         respond: None,
                     })
                     .await
@@ -130,6 +134,7 @@ impl Syncer {
             .send(SyncRequest {
                 source,
                 myip: None,
+                device: None,
                 respond: None,
             })
             .await;
@@ -140,11 +145,26 @@ impl Syncer {
         source: &'static str,
         myip: Option<Ipv4Addr>,
     ) -> Option<SyncOutcome> {
+        self.request(source, myip, None).await
+    }
+
+    /// Reconciles only the records that follow `device`.
+    pub async fn sync_device(&self, device: i64) -> Option<SyncOutcome> {
+        self.request("device", None, Some(device)).await
+    }
+
+    async fn request(
+        &self,
+        source: &'static str,
+        myip: Option<Ipv4Addr>,
+        device: Option<i64>,
+    ) -> Option<SyncOutcome> {
         let (respond, done) = oneshot::channel();
         self.tx
             .send(SyncRequest {
                 source,
                 myip,
+                device,
                 respond: Some(respond),
             })
             .await
@@ -176,10 +196,7 @@ fn identity_matches(record: &Record, remote: &DnsRecord) -> bool {
     // For record types where multiple records share the same name and type,
     // also compare the distinguishing content so we match the correct one.
     match record.record_type.as_str() {
-        "CAA" => match (
-            record.value.as_deref().map(caa_data),
-            remote.data.as_ref(),
-        ) {
+        "CAA" => match (record.value.as_deref().map(caa_data), remote.data.as_ref()) {
             (Some(local), Some(data)) => {
                 data.get("flags").and_then(|v| v.as_u64()) == Some(u64::from(local.flags))
                     && data.get("tag").and_then(|v| v.as_str()) == Some(local.tag)
@@ -371,7 +388,10 @@ async fn reconcile(
                 }
             }
         }
-    } else if let Some(remote) = existing.iter().find(|remote| identity_matches(record, remote)) {
+    } else if let Some(remote) = existing
+        .iter()
+        .find(|remote| identity_matches(record, remote))
+    {
         // A record with the same name and type already exists on Cloudflare
         // but we have no local provider_record_id (e.g. DB was rebuilt).
         // Adopt it, updating content/TTL if needed.
@@ -430,35 +450,57 @@ async fn run_sync(
     };
     let result: Result<(), String> = async {
         let records = storage.list().await.map_err(|_| "database read failed")?;
+        let records: Vec<Record> = match request.device {
+            Some(id) => records
+                .into_iter()
+                .filter(|r| r.device_id == Some(id))
+                .collect(),
+            None => records,
+        };
         if records.is_empty() {
             return Ok(());
         }
+        let devices: HashMap<i64, Device> = storage
+            .list_devices()
+            .await
+            .map_err(|_| "database read failed")?
+            .into_iter()
+            .map(|device| (device.id, device))
+            .collect();
         if records
             .iter()
-            .any(|r| r.record_type == "A" && r.value.is_none())
+            .any(|r| r.record_type == "A" && r.value.is_none() && r.device_id.is_none())
         {
             outcome.ipv4 = ip::resolve_ipv4(request.myip)
                 .await
                 .map(|ip| ip.to_string());
         }
         let zones = cloudflare.list_zones().await.map_err(|e| e.to_string())?;
-        let mut cache = std::collections::HashMap::new();
+        let mut cache = HashMap::new();
         for record in &records {
-            let dynamic = record.record_type == "A" && record.value.is_none();
-            if matches!(request.source, "timer" | "webhook") && !dynamic {
+            let dynamic = record.value.is_none();
+            // The router webhook says nothing about devices; they report themselves.
+            let skipped = matches!(request.source, "timer" | "webhook") && !dynamic
+                || request.source == "webhook" && record.device_id.is_some();
+            if skipped {
                 outcome.unchanged += 1;
                 continue;
             }
             let result = async {
-                let value = record
-                    .value
-                    .as_deref()
-                    .or(if record.record_type == "A" {
-                        outcome.ipv4.as_deref()
-                    } else {
-                        None
-                    })
-                    .ok_or("dynamic address unavailable")?;
+                let value = match (record.value.as_deref(), record.device_id) {
+                    (Some(value), _) => Some(value),
+                    (None, Some(id)) => match devices
+                        .get(&id)
+                        .and_then(|device| device.address(&record.record_type))
+                    {
+                        Some(address) => Some(address),
+                        // The device has not reported this address family yet.
+                        None => return Ok("unchanged"),
+                    },
+                    (None, None) if record.record_type == "A" => outcome.ipv4.as_deref(),
+                    (None, None) => None,
+                }
+                .ok_or("dynamic address unavailable")?;
                 let zone = zones
                     .iter()
                     .filter(|z| belongs_to(&record.fqdn, &z.name))

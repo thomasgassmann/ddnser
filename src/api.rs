@@ -4,15 +4,27 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::App;
 use crate::auth::Session;
-use crate::storage::{IpChange, Record, RecordInput, SyncRun};
+use crate::device;
+use crate::storage::{Device, IpChange, Record, RecordInput, SyncRun};
 use crate::sync::{self, SyncOutcome};
 
 pub async fn me(Extension(session): Extension<Session>) -> Json<Session> {
     Json(session)
+}
+
+#[derive(Serialize)]
+pub struct Config {
+    device_url: Option<String>,
+}
+
+pub async fn config(State(app): State<App>) -> Json<Config> {
+    Json(Config {
+        device_url: app.device_public_url.clone(),
+    })
 }
 
 fn database_error(error: sqlx::Error) -> Response {
@@ -22,6 +34,13 @@ fn database_error(error: sqlx::Error) -> Response {
         }
         if db.is_check_violation() {
             return (StatusCode::UNPROCESSABLE_ENTITY, "invalid record").into_response();
+        }
+        if db.is_foreign_key_violation() {
+            return (
+                StatusCode::CONFLICT,
+                "device does not exist or is still used by records",
+            )
+                .into_response();
         }
     }
     tracing::error!("database operation failed");
@@ -73,6 +92,14 @@ pub(crate) fn validate(mut input: RecordInput) -> Result<RecordInput, &'static s
     if !matches!(kind, "A" | "AAAA" | "CAA" | "CNAME" | "MX" | "TXT" | "SRV") {
         return Err("unsupported record type");
     }
+    if input.device_id.is_some() {
+        if !matches!(kind, "A" | "AAAA") {
+            return Err("only A and AAAA records can follow a device");
+        }
+        if input.value.is_some() {
+            return Err("a record that follows a device cannot have a fixed value");
+        }
+    }
     if matches!(kind, "MX" | "SRV") {
         if !input.priority.is_some_and(|p| (0..=65535).contains(&p)) {
             return Err("priority must be 0..65535");
@@ -123,8 +150,8 @@ pub(crate) fn validate(mut input: RecordInput) -> Result<RecordInput, &'static s
             }
             _ => unreachable!("record types are validated above"),
         };
-    } else if kind != "A" {
-        return Err("only A records can be dynamic");
+    } else if kind != "A" && !(kind == "AAAA" && input.device_id.is_some()) {
+        return Err("only A records, or AAAA records of a device, can be dynamic");
     }
     Ok(input)
 }
@@ -210,6 +237,78 @@ pub async fn sync_now(State(app): State<App>) -> Result<Json<SyncOutcome>, Respo
 }
 
 #[derive(Serialize)]
+pub struct DeviceWithToken {
+    #[serde(flatten)]
+    device: Device,
+    /// Shown only once; ddnser keeps just its hash.
+    token: String,
+}
+
+pub async fn list_devices(State(app): State<App>) -> Result<Json<Vec<Device>>, Response> {
+    app.storage
+        .list_devices()
+        .await
+        .map(Json)
+        .map_err(database_error)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceInput {
+    name: String,
+}
+
+pub async fn create_device(
+    State(app): State<App>,
+    Json(input): Json<DeviceInput>,
+) -> Result<(StatusCode, Json<DeviceWithToken>), Response> {
+    let name = input.name.trim().to_ascii_lowercase();
+    if !device::valid_device_name(&name) {
+        return Err(invalid(
+            "device name must be 1 to 63 characters of a-z, 0-9 and -",
+        ));
+    }
+    let token = device::generate_token();
+    let device = app
+        .storage
+        .create_device(&name, &device::hash_token(&token))
+        .await
+        .map_err(database_error)?;
+    Ok((StatusCode::CREATED, Json(DeviceWithToken { device, token })))
+}
+
+/// Replaces the token; the old one stops working immediately.
+pub async fn rotate_device_token(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+) -> Result<Json<DeviceWithToken>, Response> {
+    let token = device::generate_token();
+    let device = app
+        .storage
+        .set_device_token(id, &device::hash_token(&token))
+        .await
+        .map_err(database_error)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    Ok(Json(DeviceWithToken { device, token }))
+}
+
+pub async fn delete_device(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, Response> {
+    let deleted = app
+        .storage
+        .delete_device(id)
+        .await
+        .map_err(database_error)?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND.into_response())
+    }
+}
+
+#[derive(Serialize)]
 pub struct Status {
     last_sync: Option<SyncRun>,
     sync_interval_secs: u64,
@@ -249,6 +348,7 @@ mod tests {
             priority: None,
             weight: None,
             port: None,
+            device_id: None,
         }
     }
     #[test]
@@ -256,6 +356,30 @@ mod tests {
         let result = validate(input()).unwrap();
         assert_eq!(result.fqdn, "home.example.com");
         assert_eq!(result.record_type, "A");
+    }
+    #[test]
+    fn dynamic_aaaa_needs_a_device() {
+        let aaaa = RecordInput {
+            record_type: "AAAA".into(),
+            ..input()
+        };
+        assert!(validate(aaaa.clone()).is_err());
+        let bound = RecordInput {
+            device_id: Some(1),
+            ..aaaa
+        };
+        assert!(validate(bound.clone()).is_ok());
+        let fixed = RecordInput {
+            value: Some("2001:db8::1".into()),
+            ..bound
+        };
+        assert!(validate(fixed).is_err());
+        let txt = RecordInput {
+            record_type: "TXT".into(),
+            device_id: Some(1),
+            ..input()
+        };
+        assert!(validate(txt).is_err());
     }
     #[test]
     fn reserves_acme_challenge_records() {

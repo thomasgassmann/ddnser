@@ -2,6 +2,7 @@ mod api;
 mod assets;
 mod auth;
 mod cloudflare;
+mod device;
 mod ip;
 mod metrics;
 mod storage;
@@ -12,7 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum_extra::extract::cookie::Key;
 use clap::Parser;
 
@@ -36,6 +37,27 @@ pub struct Args {
 
     #[arg(long, env = "DDNSER_METRICS_BIND", default_value = "0.0.0.0")]
     pub metrics_bind: String,
+
+    /// Listener for devices on other networks. It serves only /nic/update, so
+    /// it can be exposed publicly while the UI and API stay private.
+    #[arg(long, env = "DDNSER_DEVICE_PORT", default_value_t = 8081)]
+    pub device_port: u16,
+
+    /// Use `::` to accept IPv6 directly; behind a proxy IPv4 is enough.
+    #[arg(long, env = "DDNSER_DEVICE_BIND", default_value = "0.0.0.0")]
+    pub device_bind: String,
+
+    /// Header in which a reverse proxy in front of the device listener puts
+    /// the address it saw (e.g. `X-Forwarded-For`, `CF-Connecting-IP`). Set it
+    /// only when the listener is reachable through that proxy alone, or
+    /// clients can spoof their address. Unset = use the socket address.
+    #[arg(long, env = "DDNSER_DEVICE_IP_HEADER")]
+    pub device_ip_header: Option<String>,
+
+    /// Public base URL of the device listener; the UI uses it in the setup
+    /// command it shows for a device.
+    #[arg(long, env = "DDNSER_DEVICE_PUBLIC_URL")]
+    pub device_public_url: Option<String>,
 
     #[arg(long, env = "DDNSER_LOG_LEVEL", default_value = "info")]
     pub log_level: String,
@@ -104,6 +126,8 @@ pub struct AppState {
     pub cookie_secure: bool,
     pub webhook_username: String,
     pub webhook_password: String,
+    pub device_ip_header: Option<axum::http::HeaderName>,
+    pub device_public_url: Option<String>,
     pub sync_interval: u64,
 }
 
@@ -143,6 +167,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     )
     .await?;
 
+    let device_ip_header = args
+        .device_ip_header
+        .as_deref()
+        .map(str::parse::<axum::http::HeaderName>)
+        .transpose()?;
+
     let metrics = Arc::new(Metrics::new());
     let syncer = Syncer::spawn(
         storage.clone(),
@@ -165,16 +195,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         cookie_secure: args.public_url.starts_with("https://"),
         webhook_username: args.webhook_username,
         webhook_password: args.webhook_password,
+        device_ip_header,
+        device_public_url: args
+            .device_public_url
+            .map(|url| url.trim_end_matches('/').to_string())
+            .filter(|url| !url.is_empty()),
         sync_interval: args.sync_interval,
     }));
 
     let api = Router::new()
         .route("/me", get(api::me))
+        .route("/config", get(api::config))
         .route("/records", get(api::list_records).post(api::create_record))
         .route(
             "/records/{id}",
             put(api::update_record).delete(api::delete_record),
         )
+        .route("/devices", get(api::list_devices).post(api::create_device))
+        .route("/devices/{id}", delete(api::delete_device))
+        .route("/devices/{id}/token", post(api::rotate_device_token))
         .route("/sync", post(api::sync_now))
         .route("/status", get(api::status))
         .route("/ip-history", get(api::ip_history))
@@ -182,6 +221,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             state.clone(),
             auth::require_session,
         ));
+
+    let device_app = Router::new()
+        .route("/nic/update", get(device::nic_update))
+        .with_state(state.clone());
+    let device_addr = format!("{}:{}", args.device_bind, args.device_port);
+    let device_listener = tokio::net::TcpListener::bind(&device_addr).await?;
+    tracing::info!(addr = %device_addr, "ddnser device listener");
+    tokio::spawn(async move {
+        let served = axum::serve(
+            device_listener,
+            device_app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+        if let Err(error) = served {
+            tracing::error!(%error, "device listener stopped");
+        }
+    });
 
     let app = Router::new()
         .route("/nic/update", get(webhook::nic_update))

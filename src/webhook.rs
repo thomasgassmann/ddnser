@@ -24,20 +24,29 @@ pub struct NicUpdateQuery {
     password: Option<String>,
 }
 
+/// Username and password from a Basic Authorization header.
+pub fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
+    let encoded = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Basic ")?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    let text = String::from_utf8(decoded).ok()?;
+    let (user, pass) = text.split_once(':')?;
+    Some((user.to_string(), pass.to_string()))
+}
+
 /// Credentials from the Authorization header, or from query parameters as a
 /// fallback. Returns (username, password, how-they-arrived).
 fn credentials(
     headers: &HeaderMap,
     query: &NicUpdateQuery,
 ) -> Option<(String, String, &'static str)> {
-    if let Some(value) = headers.get(axum::http::header::AUTHORIZATION) {
-        let encoded = value.to_str().ok()?.strip_prefix("Basic ")?;
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .ok()?;
-        let text = String::from_utf8(decoded).ok()?;
-        let (user, pass) = text.split_once(':')?;
-        return Some((user.to_string(), pass.to_string(), "basic-auth"));
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return basic_auth(headers).map(|(user, pass)| (user, pass, "basic-auth"));
     }
 
     let user = query.user.as_ref().or(query.username.as_ref());
@@ -97,10 +106,7 @@ pub async fn nic_update(
         return (StatusCode::INTERNAL_SERVER_ERROR, "911").into_response();
     }
 
-    let ip = outcome
-        .ipv4
-        .clone()
-        .unwrap_or_default();
+    let ip = outcome.ipv4.clone().unwrap_or_default();
     let status = if outcome.changed() { "good" } else { "nochg" };
     let body = format!("{status} {ip}").trim_end().to_string();
     tracing::info!(%peer, response = %body, "webhook done");
