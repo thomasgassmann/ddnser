@@ -97,7 +97,14 @@ const json = (method: string, body?: unknown): RequestInit => ({
 });
 
 export const api = {
-    me: () => request<Session>("/api/me"),
+    // null when logged out: here a 401 is an answer, not an error.
+    me: () =>
+        request<Session>("/api/me").catch((error: unknown) => {
+            if (error instanceof Unauthenticated) {
+                return null;
+            }
+            throw error;
+        }),
     config: () => request<Config>("/api/config"),
     logout: () => request<void>("/auth/logout", { method: "POST" }),
 

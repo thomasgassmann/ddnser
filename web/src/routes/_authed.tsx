@@ -16,12 +16,11 @@ import { meQuery } from "../api";
 
 export const Route = createFileRoute("/_authed")({
     beforeLoad: async ({ context }) => {
-        try {
-            const me = await context.queryClient.ensureQueryData(meQuery);
-            return { me };
-        } catch {
+        const me = await context.queryClient.query({ ...meQuery, staleTime: "static" });
+        if (!me) {
             throw redirect({ to: "/login" });
         }
+        return { me };
     },
     component: AuthedLayout,
 });

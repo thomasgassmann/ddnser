@@ -3,13 +3,14 @@ import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-qu
 import { RouterProvider, createRouter } from "@tanstack/react-router";
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { Unauthenticated } from "./api";
+import { Unauthenticated, meQuery } from "./api";
 import { routeTree } from "./routeTree.gen";
 
 const queryClient = new QueryClient({
     queryCache: new QueryCache({
         onError: (error) => {
             if (error instanceof Unauthenticated) {
+                queryClient.setQueryData(meQuery.queryKey, null);
                 void router.navigate({ to: "/login" });
             }
         },

@@ -3,16 +3,11 @@ import { meQuery } from "../api";
 
 export const Route = createFileRoute("/login")({
     beforeLoad: async ({ context }) => {
-        try {
-            await context.queryClient.ensureQueryData(meQuery);
+        if (await context.queryClient.query({ ...meQuery, staleTime: "static" })) {
             throw redirect({ to: "/" });
-        } catch (error) {
-            if (error instanceof Response) {
-                throw error;
-            }
-
-            // Start the server-side IdP flow rather than navigating within the SPA.
-            throw redirect({ href: "/auth/login", reloadDocument: true, replace: true });
         }
+
+        // Start the server-side IdP flow rather than navigating within the SPA.
+        throw redirect({ href: "/auth/login", reloadDocument: true, replace: true });
     },
 });
