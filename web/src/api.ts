@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 
-export type RecordType = "A" | "AAAA" | "CAA" | "CNAME" | "MX" | "TXT" | "SRV";
+export type RecordType = "A" | "AAAA" | "CAA" | "CNAME" | "MX" | "PTR" | "TXT" | "SRV" | "TLSA";
 
 export interface DnsRecord {
     id: number;

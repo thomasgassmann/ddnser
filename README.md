@@ -11,12 +11,14 @@ managed by [Cloudflare](https://developers.cloudflare.com/api/resources/dns/):
 - **Periodic sync** - a full reconciliation every `DDNSER_SYNC_INTERVAL` seconds
   (default hourly), so records heal even if the webhook never fires.
 - **Web UI** - an OIDC-protected admin interface (React + MUI) to manage the DNS
-  records stored in Postgres: A, AAAA, CAA, CNAME, MX, TXT and SRV, see sync status
-  and trigger a manual sync.
+  records stored in Postgres: A, AAAA, CAA, CNAME, MX, PTR, TXT, SRV and TLSA, see
+  sync status and trigger a manual sync.
 - **Metrics** - Prometheus metrics on a separate listener at `/metrics`. Do not
   expose this listener through an ingress; allow only Prometheus with a network policy.
 - **Record types** - A/AAAA can resolve dynamically (router IPv4 via multi-resolver
-  consensus, host IPv6 from the kernel), everything else has a fixed value.
+  consensus, host IPv6 from the kernel), everything else has a fixed value. A PTR
+  name may be given as the address; ddnser stores its reverse name, which must
+  fall in a reverse zone on the same Cloudflare account.
 
 ## Reconciliation
 

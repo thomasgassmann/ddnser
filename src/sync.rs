@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 
-use crate::cloudflare::{CaaData, Cloudflare, DnsRecord, RecordData, SrvData};
+use crate::cloudflare::{CaaData, Cloudflare, DnsRecord, RecordData, SrvData, TlsaData};
 use crate::ip;
 use crate::metrics::Metrics;
 use crate::storage::{Device, Record, Storage, SyncRun};
@@ -204,6 +204,11 @@ fn identity_matches(record: &Record, remote: &DnsRecord) -> bool {
             }
             _ => false,
         },
+        // Key rollover publishes two TLSA records on one name.
+        "TLSA" => record
+            .value
+            .as_deref()
+            .is_some_and(|value| tlsa_matches(value, remote)),
         "SRV" => match (
             record.priority,
             record.weight,
@@ -236,6 +241,7 @@ fn desired<'a>(record: &'a Record, value: &'a str) -> crate::cloudflare::Record<
                 target: value,
             })),
             "CAA" => Some(RecordData::Caa(caa_data(value))),
+            "TLSA" => Some(RecordData::Tlsa(tlsa_data(value))),
             _ => None,
         },
         comment: Some("managed by ddnser"),
@@ -254,7 +260,7 @@ fn content_matches(record: &Record, value: &str, remote: &DnsRecord) -> bool {
             .ok()
             .zip(remote.content.parse::<Ipv6Addr>().ok())
             .is_some_and(|(a, b)| a == b),
-        "CNAME" | "MX" => {
+        "CNAME" | "MX" | "PTR" => {
             same_name(value, &remote.content)
                 && (record.record_type != "MX" || record.priority == remote.priority.map(i32::from))
         }
@@ -264,6 +270,7 @@ fn content_matches(record: &Record, value: &str, remote: &DnsRecord) -> bool {
                 && data.get("tag").and_then(|v| v.as_str()) == Some(expected.tag)
                 && data.get("value").and_then(|v| v.as_str()) == Some(expected.value)
         }),
+        "TLSA" => tlsa_matches(value, remote),
         "SRV" => remote.data.as_ref().is_some_and(|data| {
             data.get("target")
                 .and_then(|v| v.as_str())
@@ -292,6 +299,31 @@ fn caa_data(value: &str) -> CaaData<'_> {
         tag,
         value,
     }
+}
+
+fn tlsa_data(value: &str) -> TlsaData<'_> {
+    let mut parts = value.splitn(4, ' ');
+    let mut field = || parts.next().unwrap().parse().unwrap();
+    TlsaData {
+        usage: field(),
+        selector: field(),
+        matching_type: field(),
+        certificate: parts.next().unwrap(),
+    }
+}
+
+fn tlsa_matches(value: &str, remote: &DnsRecord) -> bool {
+    let expected = tlsa_data(value);
+    remote.data.as_ref().is_some_and(|data| {
+        data.get("usage").and_then(|v| v.as_u64()) == Some(u64::from(expected.usage))
+            && data.get("selector").and_then(|v| v.as_u64()) == Some(u64::from(expected.selector))
+            && data.get("matching_type").and_then(|v| v.as_u64())
+                == Some(u64::from(expected.matching_type))
+            && data
+                .get("certificate")
+                .and_then(|v| v.as_str())
+                .is_some_and(|c| c.eq_ignore_ascii_case(expected.certificate))
+    })
 }
 
 pub async fn delete_record(

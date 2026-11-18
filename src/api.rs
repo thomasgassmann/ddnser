@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -75,6 +75,11 @@ fn valid_name(name: &str, owner: bool) -> bool {
 pub(crate) fn validate(mut input: RecordInput) -> Result<RecordInput, &'static str> {
     input.fqdn = input.fqdn.trim().trim_end_matches('.').to_ascii_lowercase();
     input.record_type = input.record_type.to_ascii_uppercase();
+    if input.record_type == "PTR"
+        && let Ok(address) = input.fqdn.parse::<IpAddr>()
+    {
+        input.fqdn = reverse_name(address);
+    }
     if !valid_name(&input.fqdn, true) {
         return Err("invalid FQDN");
     }
@@ -89,8 +94,18 @@ pub(crate) fn validate(mut input: RecordInput) -> Result<RecordInput, &'static s
         return Err("TTL must be 1 (automatic) or 60..86400");
     }
     let kind = input.record_type.as_str();
-    if !matches!(kind, "A" | "AAAA" | "CAA" | "CNAME" | "MX" | "TXT" | "SRV") {
+    if !matches!(
+        kind,
+        "A" | "AAAA" | "CAA" | "CNAME" | "MX" | "PTR" | "TXT" | "SRV" | "TLSA"
+    ) {
         return Err("unsupported record type");
+    }
+    if kind == "PTR" && !input.fqdn.ends_with(".in-addr.arpa") && !input.fqdn.ends_with(".ip6.arpa")
+    {
+        return Err("PTR name must be an address or a reverse name");
+    }
+    if kind == "TLSA" && !valid_tlsa_name(&input.fqdn) {
+        return Err("TLSA name must start with _port._tcp, _udp or _sctp");
     }
     if input.device_id.is_some() {
         if !matches!(kind, "A" | "AAAA") {
@@ -128,7 +143,7 @@ pub(crate) fn validate(mut input: RecordInput) -> Result<RecordInput, &'static s
                 .parse::<Ipv6Addr>()
                 .map_err(|_| "invalid IPv6")?
                 .to_string(),
-            "MX" | "CNAME" | "SRV" => {
+            "MX" | "CNAME" | "PTR" | "SRV" => {
                 let target = value.trim().trim_end_matches('.').to_ascii_lowercase();
                 if (kind == "SRV" || (kind == "MX" && input.priority == Some(0)))
                     && value.trim() == "."
@@ -142,6 +157,7 @@ pub(crate) fn validate(mut input: RecordInput) -> Result<RecordInput, &'static s
                 }
             }
             "CAA" => normalize_caa(value)?,
+            "TLSA" => normalize_tlsa(value)?,
             "TXT" => {
                 if value.len() > 2048 || value.contains(['\r', '\n', '\0']) {
                     return Err("invalid TXT value");
@@ -171,6 +187,65 @@ fn normalize_caa(value: &str) -> Result<String, &'static str> {
         return Err("invalid CAA value");
     }
     Ok(format!("{flags} {tag} {value}"))
+}
+
+/// The in-addr.arpa or ip6.arpa name of an address (RFC 1035, RFC 3596).
+fn reverse_name(address: IpAddr) -> String {
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, c, d] = v4.octets();
+            format!("{d}.{c}.{b}.{a}.in-addr.arpa")
+        }
+        IpAddr::V6(v6) => {
+            let mut labels: Vec<String> = v6
+                .octets()
+                .iter()
+                .flat_map(|byte| [byte >> 4, byte & 0xf])
+                .map(|nibble| format!("{nibble:x}"))
+                .collect();
+            labels.reverse();
+            labels.push("ip6.arpa".into());
+            labels.join(".")
+        }
+    }
+}
+
+/// `_<port>._<protocol>.<host>` (RFC 6698 section 3).
+fn valid_tlsa_name(fqdn: &str) -> bool {
+    let mut labels = fqdn.split('.');
+    let port = labels.next().and_then(|label| label.strip_prefix('_'));
+    let protocol = labels.next();
+    port.is_some_and(|port| port.parse::<u16>().is_ok() && port.bytes().all(|c| c.is_ascii_digit()))
+        && matches!(protocol, Some("_tcp" | "_udp" | "_sctp"))
+        && labels.count() >= 2
+}
+
+/// `usage selector matching-type data`, the zone-file form of RFC 6698.
+fn normalize_tlsa(value: &str) -> Result<String, &'static str> {
+    let parts: Vec<_> = value.split_whitespace().collect();
+    let [usage, selector, matching, data] = parts[..] else {
+        return Err("TLSA needs usage, selector, matching type and data");
+    };
+    let field = |text: &str, max: u8| text.parse::<u8>().ok().filter(|v| *v <= max);
+    let (Some(usage), Some(selector), Some(matching)) =
+        (field(usage, 3), field(selector, 1), field(matching, 2))
+    else {
+        return Err("TLSA usage must be 0..3, selector 0..1, matching type 0..2");
+    };
+    let data = data.to_ascii_lowercase();
+    let expected = match matching {
+        1 => Some(64),
+        2 => Some(128),
+        _ => None,
+    };
+    if data.is_empty()
+        || data.len() % 2 != 0
+        || !data.bytes().all(|c| c.is_ascii_hexdigit())
+        || expected.is_some_and(|len| data.len() != len)
+    {
+        return Err("TLSA data must be hex of the length its matching type needs");
+    }
+    Ok(format!("{usage} {selector} {matching} {data}"))
 }
 
 pub async fn list_records(State(app): State<App>) -> Result<Json<Vec<Record>>, Response> {
@@ -428,6 +503,94 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn ptr_accepts_an_address_as_name() {
+        let result = validate(RecordInput {
+            fqdn: "2a02:16a:7601:10::11".into(),
+            record_type: "PTR".into(),
+            value: Some("Out.Example.com.".into()),
+            ..input()
+        })
+        .unwrap();
+        assert_eq!(
+            result.fqdn,
+            "1.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.1.0.6.7.a.6.1.0.2.0.a.2.ip6.arpa"
+        );
+        assert_eq!(result.value.as_deref(), Some("out.example.com"));
+        let v4 = validate(RecordInput {
+            fqdn: "192.0.2.25".into(),
+            record_type: "PTR".into(),
+            value: Some("out.example.com".into()),
+            ..input()
+        })
+        .unwrap();
+        assert_eq!(v4.fqdn, "25.2.0.192.in-addr.arpa");
+    }
+
+    #[test]
+    fn ptr_rejects_forward_names_and_dynamic_values() {
+        let ptr = RecordInput {
+            fqdn: "host.example.com".into(),
+            record_type: "PTR".into(),
+            value: Some("out.example.com".into()),
+            ..input()
+        };
+        assert!(validate(ptr.clone()).is_err());
+        assert!(
+            validate(RecordInput {
+                fqdn: "25.2.0.192.in-addr.arpa".into(),
+                value: None,
+                ..ptr
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validates_and_normalizes_tlsa() {
+        let hash = "AB".repeat(32);
+        let tlsa = RecordInput {
+            fqdn: "_25._tcp.mail.example.com".into(),
+            record_type: "TLSA".into(),
+            value: Some(format!(" 3  1 1 {hash} ")),
+            ..input()
+        };
+        let result = validate(tlsa.clone()).unwrap();
+        assert_eq!(
+            result.value.as_deref(),
+            Some(format!("3 1 1 {}", "ab".repeat(32)).as_str())
+        );
+        for value in [
+            format!("4 1 1 {hash}"),
+            format!("3 2 1 {hash}"),
+            format!("3 1 3 {hash}"),
+            format!("3 1 2 {hash}"),
+            "3 1 1 zz".into(),
+            "3 1 1".into(),
+        ] {
+            assert!(
+                validate(RecordInput {
+                    value: Some(value),
+                    ..tlsa.clone()
+                })
+                .is_err()
+            );
+        }
+        for fqdn in [
+            "mail.example.com",
+            "_x._tcp.mail.example.com",
+            "_25._foo.example.com",
+        ] {
+            assert!(
+                validate(RecordInput {
+                    fqdn: fqdn.into(),
+                    ..tlsa.clone()
+                })
+                .is_err()
+            );
+        }
     }
 
     #[test]

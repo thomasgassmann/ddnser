@@ -20,7 +20,7 @@ interface Props {
     onClose: () => void;
 }
 
-const TYPES: RecordType[] = ["A", "AAAA", "CAA", "CNAME", "MX", "TXT", "SRV"];
+const TYPES: RecordType[] = ["A", "AAAA", "CAA", "CNAME", "MX", "PTR", "TXT", "SRV", "TLSA"];
 
 const PLACEHOLDERS: Partial<Record<RecordType, string>> = {
     A: "Leave empty to use the router's public IPv4, or pick a device",
@@ -28,8 +28,15 @@ const PLACEHOLDERS: Partial<Record<RecordType, string>> = {
     CAA: "0 issue letsencrypt.org",
     CNAME: "target.example.com",
     MX: "mail.example.com",
+    PTR: "host.example.com",
     TXT: "text content, case preserved",
     SRV: "sip.example.com",
+    TLSA: "3 1 1 <SHA-256 of the public key, hex>",
+};
+
+const NAME_PLACEHOLDERS: Partial<Record<RecordType, string>> = {
+    PTR: "2001:db8::1 or its ip6.arpa name",
+    TLSA: "_25._tcp.mail.example.com",
 };
 
 export default function RecordDialog({ open, record, onClose }: Props) {
@@ -85,7 +92,7 @@ export default function RecordDialog({ open, record, onClose }: Props) {
                 <Stack spacing={2} sx={{ mt: 1 }}>
                     <TextField
                         label="FQDN"
-                        placeholder="home.example.com"
+                        placeholder={NAME_PLACEHOLDERS[recordType] ?? "home.example.com"}
                         value={fqdn}
                         onChange={(e) => setFqdn(e.target.value)}
                         disabled={record !== null}
@@ -208,6 +215,8 @@ function valueLabel(type: RecordType): string {
             return "IPv6 address";
         case "CAA":
             return "CAA value (flags tag value)";
+        case "TLSA":
+            return "TLSA value (usage selector matching-type data)";
         case "TXT":
             return "Text value";
         default:

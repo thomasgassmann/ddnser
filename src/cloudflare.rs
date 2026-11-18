@@ -60,7 +60,7 @@ struct PageInfo {
     total_pages: u32,
 }
 
-/// Cloudflare expects full record names and structured SRV and CAA data.
+/// Cloudflare expects full record names and structured SRV, CAA and TLSA data.
 #[derive(Serialize)]
 pub struct Record<'a> {
     pub name: &'a str,
@@ -92,10 +92,19 @@ pub struct CaaData<'a> {
 }
 
 #[derive(Serialize)]
+pub struct TlsaData<'a> {
+    pub usage: u8,
+    pub selector: u8,
+    pub matching_type: u8,
+    pub certificate: &'a str,
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 pub enum RecordData<'a> {
     Srv(SrvData<'a>),
     Caa(CaaData<'a>),
+    Tlsa(TlsaData<'a>),
 }
 
 #[derive(Serialize)]
@@ -435,6 +444,33 @@ mod tests {
                 "flags": 0,
                 "tag": "issue",
                 "value": "letsencrypt.org"
+            })
+        );
+    }
+
+    #[test]
+    fn tlsa_uses_structured_data() {
+        let record = Record {
+            name: "_25._tcp.mail.example.com",
+            record_type: "TLSA",
+            content: "3 1 1 abcd",
+            data: Some(RecordData::Tlsa(TlsaData {
+                usage: 3,
+                selector: 1,
+                matching_type: 1,
+                certificate: "abcd",
+            })),
+            ..record()
+        };
+        let request = client().create_request("zone-id", &record).unwrap();
+        assert!(body(&request).get("content").is_none());
+        assert_eq!(
+            body(&request)["data"],
+            json!({
+                "usage": 3,
+                "selector": 1,
+                "matching_type": 1,
+                "certificate": "abcd"
             })
         );
     }

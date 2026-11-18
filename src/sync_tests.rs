@@ -183,6 +183,18 @@ fn caa_data_strips_surrounding_quotes() {
 }
 
 #[test]
+fn tlsa_matches_on_structured_data_only() {
+    let remote: DnsRecord =
+        serde_json::from_value(json!({"id":"t","name":"_25._tcp.mail.example.com",
+        "type":"TLSA","content":"3 1 1 ABCD","ttl":1,"proxied":false,
+        "data":{"usage":3,"selector":1,"matching_type":1,"certificate":"ABCD"}}))
+        .unwrap();
+    assert!(tlsa_matches("3 1 1 abcd", &remote));
+    assert!(!tlsa_matches("3 1 1 abce", &remote));
+    assert!(!tlsa_matches("2 1 1 abcd", &remote));
+}
+
+#[test]
 fn caa_data_leaves_unquoted_value_unchanged() {
     let data = caa_data("0 issue letsencrypt.org");
     assert_eq!(data.flags, 0);
