@@ -1,0 +1,10 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["cargo", "dockerfile", "docker-compose", "npm"],
+  "pinDigests": true,
+  "automerge": false,
+  "prBodyNotes": [
+    "After merging and testing with ./dev.sh, create a new vMAJOR.MINOR.PATCH release tag and run scripts/publish.sh for that tag. Then update the image digest in the homelab deployment."
+  ]
+}
