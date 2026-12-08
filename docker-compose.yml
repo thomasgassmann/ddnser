@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
     environment:
       POSTGRES_USER: ddnser
       POSTGRES_PASSWORD: ddnser
@@ -16,7 +16,7 @@ services:
       retries: 15
 
   dex:
-    image: dexidp/dex:v2.45.1
+    image: dexidp/dex:v2.45.1@sha256:8499afd690c437f52301efd2b05b2455da5bd2dfc20332cd697dc9937f808462
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     ports:
       - "5556:5556"
