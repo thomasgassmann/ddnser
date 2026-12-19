@@ -77,7 +77,7 @@ pub async fn nic_update(
 ) -> Response {
     let Some((name, token)) = webhook::basic_auth(&headers) else {
         tracing::warn!(%peer, "device update rejected: no Basic credentials");
-        return (StatusCode::UNAUTHORIZED, "badauth").into_response();
+        return webhook::bad_auth();
     };
     let device = match app.storage.device_by_name(&name).await {
         Ok(device) => device,
@@ -88,7 +88,7 @@ pub async fn nic_update(
     };
     let Some(device) = device.filter(|device| token_matches(device, &token)) else {
         tracing::warn!(%peer, device = %name, "device update rejected: bad credentials");
-        return (StatusCode::UNAUTHORIZED, "badauth").into_response();
+        return webhook::bad_auth();
     };
 
     let Some(ip) =

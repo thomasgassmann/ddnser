@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use serde::Deserialize;
@@ -37,6 +37,21 @@ pub fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let text = String::from_utf8(decoded).ok()?;
     let (user, pass) = text.split_once(':')?;
     Some((user.to_string(), pass.to_string()))
+}
+
+/// dyndns2 `badauth` reply. Includes the `WWW-Authenticate` challenge that a
+/// 401 requires: some clients (the Zyxel's curl) send no credentials until
+/// challenged, and give up if the challenge is missing.
+pub fn bad_auth() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"ddnser\", charset=\"UTF-8\""),
+        )],
+        "badauth",
+    )
+        .into_response()
 }
 
 /// Credentials from the Authorization header, or from query parameters as a
@@ -76,7 +91,7 @@ pub async fn nic_update(
     // "Accepted" in its UI), and dyndns2 clients that parse bodies still can.
     let Some((user, pass, via)) = credentials(&headers, &query) else {
         tracing::warn!(%peer, "webhook rejected: no credentials (neither Basic auth nor user/pass query params)");
-        return (StatusCode::UNAUTHORIZED, "badauth").into_response();
+        return bad_auth();
     };
     if user != app.webhook_username || pass != app.webhook_password {
         let reason = if user != app.webhook_username {
@@ -85,7 +100,7 @@ pub async fn nic_update(
             "wrong password"
         };
         tracing::warn!(%peer, username = %user, via, reason, "webhook rejected");
-        return (StatusCode::UNAUTHORIZED, "badauth").into_response();
+        return bad_auth();
     }
     tracing::info!(%peer, username = %user, via, "webhook authenticated");
 
