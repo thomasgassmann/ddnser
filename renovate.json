@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["cargo", "dockerfile", "docker-compose", "npm"],
+  "enabledManagers": ["cargo", "dockerfile", "docker-compose", "npm", "github-actions"],
   "pinDigests": true,
   "automerge": false,
   "prBodyNotes": [
