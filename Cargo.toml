@@ -15,7 +15,7 @@ authors = [
 [dependencies]
 axum = "0.8"
 axum-extra = { version = "0.12", features = ["cookie-private"] }
-axum-reverse-proxy = { version = "2.4.0", default-features = false }
+axum-reverse-proxy = { version = "3", default-features = false }
 base64 = "0.23.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
