@@ -5,13 +5,13 @@ RUN corepack enable && pnpm install --frozen-lockfile
 COPY web ./
 RUN pnpm build
 
-FROM rust:1.96.1-alpine@sha256:a41f7740f8b45d45795624eec13a8b42263cc700f19f7e4e86e04d3dda08a479 AS planner
+FROM rust:1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS planner
 RUN apk add --no-cache musl-dev && cargo install cargo-chef
 WORKDIR /build
 COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
-FROM rust:1.96.1-alpine@sha256:a41f7740f8b45d45795624eec13a8b42263cc700f19f7e4e86e04d3dda08a479 AS builder
+FROM rust:1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS builder
 RUN apk add --no-cache musl-dev && cargo install cargo-chef
 WORKDIR /build
 COPY --from=planner /build/recipe.json recipe.json
